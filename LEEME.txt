@@ -12,7 +12,7 @@ CULQUI - INSTALACIÓN
 3. Guarda todos los archivos.
 
 4. La página para iPhone y para cualquier navegador es:
-   https://linareskiara005-hub.github.io/culqui-pagina/
+   https://linareskiara005-hub.github.io/culqui-pagina/?v=20261208d
 
 5. En el iPhone abre ese enlace con Safari.
 

@@ -5,17 +5,20 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#101c32">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
 <script>
-if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.getRegistrations().then(function(list) {
-    list.forEach(function(reg) { reg.unregister(); });
-  });
-}
-if (window.caches) {
-  caches.keys().then(function(keys) {
-    keys.forEach(function(key) { caches.delete(key); });
-  });
-}
+(function() {
+  var V = "20261208d";
+  if (location.protocol !== "http:" && location.protocol !== "https:") return;
+  try {
+    var u = new URL(location.href);
+    if (u.searchParams.get("v") !== V) {
+      u.searchParams.set("v", V);
+      location.replace(u.href);
+    }
+  } catch (e) {}
+})();
 </script>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -1055,6 +1058,7 @@ const THEME_KEY = "CULQUI_DARK";
 const PAGE_KEY = "CULQUI_PAGE";
 const RATES_KEY = "CULQUI_RATES_V1";
 const SESSION_KEY = "CULQUI_USER";
+const CULQUI_VERSION = "20261208d";
 const ACCOUNTS = {
   CEO:{
     storage:"CULQUI_CAJAS_CEO",
@@ -1740,7 +1744,7 @@ async function mantle(path, method, body) {
   if (!account) throw new Error("sin cuenta");
   const response = await fetch(account.base + "/" + path, {
     method: method || "GET",
-    cache:"no-store",
+    cache: "no-store",
     headers:{
       "Content-Type":"application/json",
       "X-Mantle-Key":account.key
@@ -4106,6 +4110,7 @@ function showApp() {
   $("loginScreen").classList.add("hidden");
   $("app").classList.remove("hidden");
   $("accountLabel").textContent = currentUser;
+  setSyncStatus("Actualizando…");
   applyTheme();
   render();
   const savedPage = localStorage.getItem(PAGE_KEY);
@@ -4157,9 +4162,14 @@ const savedUser = localStorage.getItem(SESSION_KEY);
 if (savedUser === "CEO" || savedUser === "ADMIN") enterAccount(savedUser);
 calculate();
 
-if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.getRegistrations().then(list => {
-    list.forEach(reg => reg.unregister());
+if ("serviceWorker" in navigator && (location.protocol === "http:" || location.protocol === "https:")) {
+  navigator.serviceWorker.register("./sw.js?v=" + CULQUI_VERSION).then(reg => {
+    if (reg.waiting) reg.waiting.postMessage("skip");
+  }).catch(() => {});
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (sessionStorage.getItem("CULQUI_SW") === CULQUI_VERSION) return;
+    sessionStorage.setItem("CULQUI_SW", CULQUI_VERSION);
+    location.reload();
   });
 }
 </script>
