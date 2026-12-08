@@ -2,7 +2,7 @@
   "name": "CULQUI - Control de ventas y caja",
   "short_name": "CULQUI",
   "description": "Control de ventas, caja y comisión",
-  "start_url": "./index.html?v=20261208d",
+  "start_url": "./index.html?v=20261208e",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",

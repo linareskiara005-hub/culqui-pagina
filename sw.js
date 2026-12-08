@@ -1,4 +1,4 @@
-const VERSION = "20261208d";
+const VERSION = "20261208e";
 
 self.addEventListener("install", event => {
   self.skipWaiting();
