@@ -1244,44 +1244,99 @@ function dayTitle(key) {
   return label;
 }
 
-function archivePastDays() {
-  const today = businessDay(Date.now());
-  const sales = data.current.sales || [];
-  const past = sales.filter(sale => businessDay(sale.time || data.current.openedAt) !== today);
-  const todaySales = sales.filter(sale => businessDay(sale.time || data.current.openedAt) === today);
-  if (!past.length) {
-    if (businessDay(data.current.openedAt) !== today && !todaySales.length) {
-      data.current.openedAt = now();
-      saveData();
-      return true;
-    }
-    return false;
-  }
+function saleStamp(sale) {
+  return String((sale && (sale.editedAt || sale.time)) || "");
+}
 
+function collectSales(box) {
+  const list = [];
+  ((box.current && box.current.sales) || []).forEach(sale => list.push(sale));
+  (box.history || []).forEach(close => ((close && close.sales) || []).forEach(sale => list.push(sale)));
+  return list;
+}
+
+function boxFingerprint(box) {
+  const hist = (box.history || [])
+    .map(close => closeDay(close) + ":" + ((close.sales || []).map(sale => sale.id).sort().join(",")))
+    .sort()
+    .join("|");
+  const live = ((box.current && box.current.sales) || []).map(sale => sale.id).sort().join(",");
+  return hist + "#" + live;
+}
+
+function rebuildBox(box) {
+  const deleted = new Set((box.deletedIds || []).map(String));
+  const byId = new Map();
+  collectSales(box).forEach(sale => {
+    if (!sale || deleted.has(String(sale.id))) return;
+    const prev = byId.get(String(sale.id));
+    if (!prev || saleStamp(sale) >= saleStamp(prev)) byId.set(String(sale.id), sale);
+  });
+  const today = businessDay(Date.now());
   const byDay = {};
-  past.forEach(sale => {
-    const key = businessDay(sale.time || data.current.openedAt);
+  [...byId.values()].forEach(sale => {
+    const key = businessDay(sale.time);
     if (!byDay[key]) byDay[key] = [];
     byDay[key].push(sale);
   });
-
-  Object.keys(byDay).sort().reverse().forEach(key => {
-    const daySales = byDay[key];
-    data.history.unshift({
-      id:Date.now() + Math.floor(Math.random() * 1000),
-      openedAt:daySales[0].time,
-      closedAt:daySales[daySales.length - 1].time,
-      observations:"Cierre automático a las 4:00 a. m.",
-      sales:daySales,
-      totals:totals(daySales),
-      day:key,
-      auto:true,
-      banks:takeBanks(daySales)
-    });
+  Object.keys(byDay).forEach(key => {
+    byDay[key].sort((a, b) => String(a.time || "").localeCompare(String(b.time || "")));
   });
+  const banks = {};
+  const notes = {};
+  const ids = {};
+  const autos = {};
+  const addBanks = (day, bag) => {
+    if (!day || !bag) return;
+    banks[day] = Object.assign({}, banks[day] || {}, bag);
+  };
+  addBanks(today, box.current && box.current.banks);
+  (box.history || []).forEach(close => {
+    const day = closeDay(close);
+    if (!day) return;
+    addBanks(day, close.banks);
+    if (close.observations) notes[day] = close.observations;
+    if (close.id) ids[day] = close.id;
+    if (close.auto) autos[day] = true;
+  });
+  const currentSales = byDay[today] || [];
+  const history = Object.keys(byDay).filter(key => key !== today).sort().reverse().map(day => {
+    const sales = byDay[day];
+    return {
+      id: ids[day] || ("d-" + day),
+      day,
+      openedAt: sales[0].time,
+      closedAt: sales[sales.length - 1].time,
+      observations: notes[day] || "",
+      sales,
+      totals: totals(sales),
+      banks: banks[day] || {},
+      auto: !!autos[day]
+    };
+  });
+  const current = Object.assign({}, box.current || emptyCash());
+  current.sales = currentSales;
+  current.banks = banks[today] || current.banks || {};
+  if (!currentSales.length) {
+    if (businessDay(current.openedAt) !== today) current.openedAt = now();
+  } else if (businessDay(current.openedAt) !== today) {
+    current.openedAt = currentSales[0].time;
+  }
+  return {
+    current,
+    history,
+    deletedIds: [...deleted].slice(-500),
+    revision: box.revision || 0
+  };
+}
 
-  data.current.sales = todaySales;
-  if (!todaySales.length) data.current = emptyCash();
+function archivePastDays() {
+  const next = rebuildBox(data);
+  const missingDay = (data.history || []).some(close => !close.day);
+  if (boxFingerprint(next) === boxFingerprint(data) && !missingDay) return false;
+  data.current = next.current;
+  data.history = next.history;
+  data.deletedIds = next.deletedIds;
   saveData();
   return true;
 }
@@ -1297,7 +1352,12 @@ function timeFromInputDate(value) {
   const parts = String(value || "").split("-").map(Number);
   if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) return now();
   const clock = new Date();
-  const date = new Date(parts[0], parts[1] - 1, parts[2], clock.getHours(), clock.getMinutes(), clock.getSeconds(), 0);
+  const date = new Date(parts[0], parts[1] - 1, parts[2], 12, clock.getMinutes(), clock.getSeconds(), 0);
+  if (clock.getHours() >= 4) date.setHours(clock.getHours(), clock.getMinutes(), clock.getSeconds(), 0);
+  else if (value === businessDay(clock)) {
+    date.setDate(date.getDate() + 1);
+    date.setHours(clock.getHours(), clock.getMinutes(), clock.getSeconds(), 0);
+  }
   if (Number.isNaN(date.getTime())) return now();
   return date.toISOString();
 }
@@ -1305,18 +1365,27 @@ function timeFromInputDate(value) {
 function setSaleDate(value) {
   const field = $("saleDate");
   if (!field) return;
-  const today = inputDateValue(new Date());
+  const today = businessDay(Date.now());
   field.max = today;
-  field.value = value || today;
+  field.value = value && value <= today ? value : today;
+}
+
+let lastBizDay = "";
+function ensureSaleDateRoll() {
+  const today = businessDay(Date.now());
+  if (lastBizDay && lastBizDay !== today) setSaleDate(today);
+  lastBizDay = today;
+  const field = $("saleDate");
+  if (field) field.max = today;
 }
 
 function placeSale(sale) {
-  const key = dayKey(sale.time);
-  if (key === dayKey(Date.now())) {
+  const key = businessDay(sale.time);
+  if (key === businessDay(Date.now())) {
     data.current.sales.push(sale);
     return;
   }
-  const sameDay = (data.history || []).filter(close => (close.day || dayKey(close.closedAt || close.openedAt)) === key);
+  const sameDay = (data.history || []).filter(close => closeDay(close) === key);
   if (sameDay.length) {
     const close = sameDay[0];
     close.sales = close.sales || [];
@@ -1722,39 +1791,21 @@ async function pullRemote() {
 }
 
 function mergeSnapshots(a, b) {
-  const deleted = new Set([...(a.deletedIds || []), ...(b.deletedIds || [])].map(String));
-  const history = new Map();
-  [...(b.history || []), ...(a.history || [])].forEach(close => {
-    if (!close || deleted.has(String(close.id))) return;
-    const prev = history.get(String(close.id));
-    const stamp = item => item.closedAt || item.openedAt || "";
-    if (!prev || stamp(close) >= stamp(prev)) history.set(String(close.id), close);
-  });
-  const closedSaleIds = new Set();
-  history.forEach(close => (close.sales || []).forEach(sale => closedSaleIds.add(String(sale.id))));
-  const sales = new Map();
-  const takeSales = list => (list || []).forEach(sale => {
-    if (!sale || deleted.has(String(sale.id)) || closedSaleIds.has(String(sale.id))) return;
-    const prev = sales.get(String(sale.id));
-    const stamp = item => item.editedAt || item.time || "";
-    if (!prev || stamp(sale) >= stamp(prev)) sales.set(String(sale.id), sale);
-  });
-  takeSales(b.current && b.current.sales);
-  takeSales(a.current && a.current.sales);
   const newer = (a.revision || 0) >= (b.revision || 0) ? a : b;
   const other = newer === a ? b : a;
-  const current = Object.assign({}, newer.current || emptyCash());
-  current.sales = [...sales.values()];
-  if ((other.current && other.current.receivedAt || 0) > (current.receivedAt || 0)) {
-    current.receivedNet = other.current.receivedNet;
-    current.receivedAt = other.current.receivedAt;
-  }
-  return {
-    current,
-    history:[...history.values()].sort((x, y) => String(y.closedAt || "").localeCompare(String(x.closedAt || ""))),
-    deletedIds:[...deleted].slice(-500),
-    revision:Math.max(a.revision || 0, b.revision || 0)
+  const mixed = {
+    current: Object.assign({}, newer.current || emptyCash(), {
+      sales: collectSales(a).concat(collectSales(b))
+    }),
+    history: [...(b.history || []), ...(a.history || [])],
+    deletedIds: [...new Set([...(a.deletedIds || []), ...(b.deletedIds || [])].map(String))],
+    revision: Math.max(a.revision || 0, b.revision || 0)
   };
+  if ((other.current && other.current.receivedAt || 0) > (mixed.current.receivedAt || 0)) {
+    mixed.current.receivedNet = other.current.receivedNet;
+    mixed.current.receivedAt = other.current.receivedAt;
+  }
+  return rebuildBox(mixed);
 }
 
 async function uploadData(box) {
@@ -1787,11 +1838,14 @@ async function pushNow() {
   try {
     const remote = await pullRemote();
     if (user !== currentUser) return;
-    if (remote && (remote.revision || 0) > (data.revision || 0)) {
-      data = mergeSnapshots(data, remote);
-      data.revision = Date.now();
-      persistLocal();
-      render();
+    if (remote) {
+      const merged = mergeSnapshots(data, remote);
+      if (boxFingerprint(merged) !== boxFingerprint(data)) {
+        merged.revision = Date.now();
+        data = merged;
+        persistLocal();
+        render();
+      }
     }
     await uploadData(data);
     if (user !== currentUser) return;
@@ -1824,12 +1878,15 @@ async function pullIfNewer() {
   try {
     const remote = await pullRemote();
     if (user !== currentUser) return;
-    if (remote && (remote.revision || 0) > (data.revision || 0)) {
-      data = remote;
-      persistLocal();
-      render();
-      setSyncStatus("Actualizado desde otro equipo");
-    }
+    if (!remote) return;
+    const merged = mergeSnapshots(data, remote);
+    if (boxFingerprint(merged) === boxFingerprint(data)) return;
+    data = merged;
+    data.revision = Date.now();
+    persistLocal();
+    render();
+    setSyncStatus("Actualizado: se unieron los días de este equipo y la nube");
+    schedulePush();
   } catch (e) {}
   finally {
     if (pinnedUser === user) pinnedUser = "";
@@ -1846,18 +1903,19 @@ async function reconcile() {
       if (hasMoves(data) || data.revision) await pushNow();
       return;
     }
+    const merged = mergeSnapshots(data, remote);
+    const changed = boxFingerprint(merged) !== boxFingerprint(data);
     const localRev = data.revision || 0;
     const remoteRev = remote.revision || 0;
-    if (localRev === 0 && hasMoves(data)) {
-      data = mergeSnapshots(data, remote);
+    data = merged;
+    if (changed) {
       data.revision = Date.now();
       persistLocal();
       await pushNow();
-    } else if (remoteRev > localRev) {
-      data = remote;
-      persistLocal();
     } else if (localRev > remoteRev) {
       await pushNow();
+    } else {
+      persistLocal();
     }
   } finally {
     if (pinnedUser === user) pinnedUser = "";
@@ -2256,6 +2314,7 @@ $("removeRateButton").addEventListener("click",() => {
 
 $("saleForm").addEventListener("submit",event => {
   event.preventDefault();
+  ensureSaleDateRoll();
 
   const client = $("client").value;
   const reference = $("reference").value;
@@ -3714,18 +3773,29 @@ $("cashEditModal").addEventListener("click", event => {
 });
 
 let autoCloseTimer = 0;
+function rollSaleDate() {
+  setSaleDate(businessDay(Date.now()));
+  if (currentUser) render();
+}
 function scheduleAutoClose() {
   clearTimeout(autoCloseTimer);
   const next = new Date();
   next.setHours(4, 0, 0, 0);
   if (next.getTime() <= Date.now()) next.setDate(next.getDate() + 1);
   autoCloseTimer = setTimeout(() => {
-    render();
+    rollSaleDate();
     scheduleAutoClose();
   }, Math.max(1000, next.getTime() - Date.now() + 1000));
 }
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  ensureSaleDateRoll();
+  archivePastDays();
+  if (currentUser) render();
+});
 
 function render() {
+  ensureSaleDateRoll();
   archivePastDays();
   const sales = data.current.sales || [];
   const t = totals(sales);
